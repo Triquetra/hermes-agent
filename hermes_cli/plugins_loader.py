@@ -719,7 +719,9 @@ class PluginLoaderMixin:
             # Declared language packs register before any plugin code runs, inside the same ledger slice
             # so a failing register() unwinds them too.
             self._register_declared_locales(manifest, ctx)
-            if in_host and not self._is_manifest_only_language_pack(manifest):
+            no_python_half = (self._is_manifest_only_language_pack(manifest)
+                              or self._is_manifest_only_desktop_package(manifest))
+            if in_host and not no_python_half:
                 self._plugin_host().load(manifest, ctx, module_name=module_name,
                                          entrypoint=manifest.source not in {"user", "project"})
                 return True
@@ -729,6 +731,12 @@ class PluginLoaderMixin:
             if module is None and manifest.source in {"user", "project", "bundled"}:
                 if self._is_manifest_only_language_pack(manifest):
                     return True  # pure pack: locales/ is the whole plugin, no register() to run
+                if self._is_manifest_only_desktop_package(manifest):
+                    logger.debug(
+                        "Plugin '%s' has no Python half (manifest-only desktop package at %s); "
+                        "nothing to import", plugin_key, manifest.path,
+                    )
+                    return True
                 module = self._load_directory_module(manifest, module_name=module_name)
             elif module is None:
                 module = self._load_entrypoint_module(manifest)
@@ -785,6 +793,21 @@ class PluginLoaderMixin:
         manifest-only desktop plugin, it loads from its declared files alone."""
         return bool(manifest.provides_locales and manifest.path
                     and not (Path(manifest.path) / "__init__.py").is_file())
+
+    @staticmethod
+    def _is_manifest_only_desktop_package(manifest: PluginManifest) -> bool:
+        """A directory plugin with no Python half: no ``__init__.py``, but a non-Python entry point beside
+        its manifest (``desktop/plugin.js`` — the Desktop loads that bundle itself). ``hermes plugins
+        validate`` admits the shape via ``_LOADABLE_ENTRYPOINTS``; the Python loader has nothing to
+        import, so this is a complete package, never a failed load."""
+        if not manifest.path:
+            return False
+        plugin_dir = Path(manifest.path)
+        if (plugin_dir / "__init__.py").is_file():
+            return False
+        from hermes_cli.plugin_validate import _LOADABLE_ENTRYPOINTS
+        return any((plugin_dir / rel).is_file()
+                   for rel in _LOADABLE_ENTRYPOINTS if rel != "__init__.py")
 
     def _register_declared_locales(self, manifest: PluginManifest, ctx) -> None:
         """``provides_locales`` -> ``ctx.register_locale_dir(<plugin>/locales)``; a declared id with no file
